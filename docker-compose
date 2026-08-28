@@ -1,0 +1,228 @@
+# Full local DHP stack for the Cypress automation suite.
+#
+# Brings up the four backing services the app needs (SQL Server, Redis, Azurite)
+# PLUS the two sibling apps (DHP_API, DHP_WEB) built straight from their checkouts
+# at ../DHP_API and ../DHP_WEB. All build/runtime config lives HERE (via
+# build.dockerfile_inline) so NO Dockerfile is added to the sibling repos — the
+# repo policy forbids changing DHP_API / DHP_WEB source.
+#
+# Usage (from this repo root):
+#   docker compose up -d --build      # build + start everything
+#   docker compose ps                 # health/status
+#   docker compose logs -f dhp_api    # tail a service
+#   docker compose down               # stop (add -v to wipe data volumes)
+#
+# After the stack is healthy, point the Cypress suite at it (.env already uses
+# these hosts/ports) and seed:  npm run test:clean && npm run setup
+#
+# ── KNOWN CAVEATS (accepted) ────────────────────────────────────────────────
+# 1. The browser-facing API URL is HARD-PINNED to https://localhost:7220 in
+#    committed DHP_WEB/public/index.html. The browser runs on the HOST, so the
+#    API container MUST publish 7220 (https) with a cert your host trusts. This
+#    file mounts the host mkcert PEMs below; generate them with mkcert first (see
+#    README step 4) so the local CA is trusted (no ERR_CERT errors).
+# 2. CORS is fine on ASPNETCORE_ENVIRONMENT=Development — appsettings.Development
+#    .json already whitelists http(s)://localhost:3000 in DomainOrigins.
+# 3. `dhp-local-autotest` is created/migrated by DHP_API on first startup.
+#
+# Cert prerequisites on the host (generate once, any OS:  npm run bootstrap:certs):
+#   ./certs/api/dhp-api-localhost.pem + .key           (Kestrel / API HTTPS :7220)
+#   ./certs/web/localhost+1.pem + localhost+1-key.pem  (nginx / WEB HTTPS  :3000)
+# These default dirs are repo-local (gitignored). Override with API_CERT_DIR /
+# WEB_CERT_DIR in .env. Native Windows paths such as C:\certs\api work, and
+# WSL/Linux/macOS users can point at $HOME/.aspnet/https or $HOME/certs to reuse
+# existing mkcert output.
+
+name: dhp-stack
+
+services:
+  # ── SQL Server ────────────────────────────────────────────────────────────
+  # Host port 1500 (per .env DB_PORT) → container 1433. Cypress + SSMS connect
+  # to localhost:1500; in-network services connect to `sql:1433`.
+  sql:
+    # Base SQL Server image + Full-Text Search, layered on via an inline build
+    # (same no-separate-Dockerfile pattern as dhp_api/dhp_web below).
+    #
+    # FTS (`mssql-server-fts`) is NOT in the base image, and the base image only
+    # registers the generic packages.microsoft.com `.../prod` feed — which does NOT
+    # publish FTS. So we add the dedicated `mssql-server-<ver>` feed first, then
+    # install FTS. The Microsoft signing key is already trusted via the base image's
+    # microsoft-prod.list, so no key import is needed. apt pulls the matching
+    # `mssql-server` package from that same feed (so server + FTS are the same build)
+    # because the image ships SQL Server as a layer, not a dpkg package; the postinst
+    # doesn't run setup (runtime-gated by ACCEPT_EULA), so this is safe.
+    # IMPORTANT: keep the feed major version in sync with the FROM image
+    # (mssql-server-2022 ↔ :2022-latest, mssql-server-2025 ↔ :2025-*).
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM mcr.microsoft.com/mssql/server:2025-CU4-ubuntu-22.04
+        USER root
+        RUN echo "deb [arch=amd64,arm64,armhf] https://packages.microsoft.com/ubuntu/22.04/mssql-server-2025 jammy main" \
+              > /etc/apt/sources.list.d/mssql-server.list \
+         && apt-get update \
+         && apt-get install -y mssql-server-fts \
+         && rm -rf /var/lib/apt/lists/*
+        USER mssql
+    container_name: dhp-sql
+    ports: ["1500:1433"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Sa12345678!"
+      MSSQL_PID: "Developer"
+    volumes: ["sql-data:/var/opt/mssql"]
+    healthcheck:
+      # -C trusts the self-signed server cert; tools18 ships in the 2022 image.
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── Redis ───────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: dhp-redis
+    ports: ["6379:6379"]
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Azurite (local Azure Storage emulator) ──────────────────────────────────
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    container_name: dhp-azurite
+    command: >
+      azurite
+      --blobHost 0.0.0.0 --blobPort 10000
+      --queueHost 0.0.0.0 --queuePort 10001
+      --tableHost 0.0.0.0 --tablePort 10002
+      --location /data --skipApiVersionCheck
+    ports:
+      - "10000:10000"
+      - "10001:10001"
+      - "10002:10002"
+    volumes: ["azurite-data:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 10000 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # ── DHP_API (.NET 8) ────────────────────────────────────────────────────────
+  # Built from ../DHP_API. Publishes HTTP :5220 and HTTPS :7220 (the URL baked
+  # into the WEB). Connection strings are overridden via env (env > appsettings)
+  # to reach the in-network sql/redis/azurite services.
+  dhp_api:
+    build:
+      context: ../DHP_API
+      dockerfile_inline: |
+        FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+        WORKDIR /src
+        COPY . .
+        RUN dotnet restore Asenda.DHP.API/Asenda.DHP.API.csproj
+        RUN dotnet publish Asenda.DHP.API/Asenda.DHP.API.csproj -c Release -o /app/publish --no-restore
+        FROM mcr.microsoft.com/dotnet/aspnet:8.0
+        WORKDIR /app
+        COPY --from=build /app/publish .
+        ENTRYPOINT ["dotnet", "Asenda.DHP.API.dll"]
+    container_name: dhp-api
+    ports:
+      - "5220:5220"
+      - "7220:7220"
+    environment:
+      ASPNETCORE_ENVIRONMENT: "Development"
+      ASPNETCORE_URLS: "https://+:7220;http://+:5220"
+      # Kestrel HTTPS via the host mkcert PEM (see README step 4).
+      ASPNETCORE_Kestrel__Certificates__Default__Path: "/https/dhp-api-localhost.pem"
+      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: "/https/dhp-api-localhost.key"
+      # Point at the compose services (override appsettings.Development.json).
+      ConnectionStrings__DefaultConnection: "Server=sql,1433;Database=dhp-local-autotest;User Id=sa;Password=Sa12345678!;MultipleActiveResultSets=true;Encrypt=false;TrustServerCertificate=true"
+      ConnectionStrings__ReplicaConnection: "Server=sql,1433;Database=dhp-local-autotest;User Id=sa;Password=Sa12345678!;MultipleActiveResultSets=true;Encrypt=false;TrustServerCertificate=true"
+      RedisConnection: "redis:6379,abortConnect=False,connectTimeout=5000,syncTimeout=5000"
+      blobConnection: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;"
+      sharedStorageConnection: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;"
+      CCDA__SharedStorageConnection: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;"
+      # Outbound interface receivers (Qvera :9099, AP-Gen :9101) are mock HTTP
+      # servers the Cypress suite starts on the HOST. Inside this container
+      # 127.0.0.1 is the container itself, so target host.docker.internal (mapped
+      # via extra_hosts below). Contract mirrors scripts/run-apgen-interface-
+      # host-smoke.js + run-receiver-smokes.js. Overrides appsettings.Development.
+      QveraInterface__WebhookUrl: "http://host.docker.internal:9099"
+      QveraInterface__WebhookUrl2: "http://host.docker.internal:9099"
+      ThreeLeggedInterface__WebhookUrl: "http://host.docker.internal:9099"
+      ThreeLeggedInterface__WebhookUrl2: "http://host.docker.internal:9099"
+      AIService__APGen__BaseUrl: "http://host.docker.internal:9101"
+      AIService__APGen__Route: "/apgen"
+      AIService__APGen__ApiKey: "autotest"
+    volumes:
+      # Read-only mount of the host's mkcert API cert for Kestrel. Defaults to the
+      # repo-local ./certs/api (npm run bootstrap:certs); override via API_CERT_DIR
+      # in .env. No dependency on $HOME, so this resolves from cmd/PowerShell too.
+      # Long bind syntax keeps Windows absolute paths such as C:\certs\api from
+      # being misparsed as short-syntax volume separators.
+      - type: bind
+        source: "${API_CERT_DIR:-./certs/api}"
+        target: /https
+        read_only: true
+    extra_hosts:
+      # Reach the Cypress-owned receivers (and any other host service) from the
+      # container. host-gateway resolves to the Docker host on Linux/WSL.
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      sql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      azurite:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── DHP_WEB (React 17 CRA, served by nginx over TLS) ────────────────────────
+  # Built from ../DHP_WEB: CRA prod build → nginx serving build/ on 443 using the
+  # repo's nginx.conf (which expects /etc/nginx/certs/localhost+1*.pem). Host
+  # port 3000 (per .env WEB_BASE_URL) → container 443.
+  dhp_web:
+    build:
+      context: ../DHP_WEB
+      dockerfile_inline: |
+        FROM node:21 AS build
+        WORKDIR /app
+        ENV CI=false
+        ENV NODE_OPTIONS=--max-old-space-size=8192
+        COPY package*.json ./
+        RUN npm install
+        COPY . .
+        RUN npm run build
+        FROM nginx:alpine
+        COPY --from=build /app/build /usr/share/nginx/html
+        COPY --from=build /app/nginx.conf /etc/nginx/conf.d/default.conf
+        EXPOSE 443
+    container_name: dhp-web
+    ports: ["3000:443"]
+    volumes:
+      # nginx.conf references /etc/nginx/certs/localhost+1.pem + -key.pem. Defaults
+      # to repo-local ./certs/web (npm run bootstrap:certs); override via WEB_CERT_DIR
+      # in .env. No $HOME dependency, so this resolves from cmd/PowerShell too.
+      # Long bind syntax keeps Windows absolute paths such as C:\certs\web from
+      # being misparsed as short-syntax volume separators.
+      - type: bind
+        source: "${WEB_CERT_DIR:-./certs/web}"
+        target: /etc/nginx/certs
+        read_only: true
+    depends_on:
+      dhp_api:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  sql-data:
+  redis-data:
+  azurite-data:
