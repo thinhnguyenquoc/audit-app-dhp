@@ -109,7 +109,7 @@ services:
       - "10002:10002"
     volumes: ["azurite-data:/data"]
     healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 10000 || exit 1"]
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:10000/devstoreaccount1 2>&1 | grep -q 'HTTP/'"]
       interval: 5s
       timeout: 3s
       retries: 5
