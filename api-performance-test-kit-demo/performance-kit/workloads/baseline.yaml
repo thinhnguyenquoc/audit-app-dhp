@@ -1,0 +1,5 @@
+name: baseline
+
+users: 5
+spawn_rate: 1
+duration: 30s

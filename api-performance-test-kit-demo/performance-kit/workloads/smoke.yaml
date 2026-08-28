@@ -1,0 +1,5 @@
+name: smoke
+
+users: 1
+spawn_rate: 1
+duration: 10s

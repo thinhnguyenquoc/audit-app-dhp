@@ -1,0 +1,13 @@
+# Fixed test input for TYPICAL scenario (GET /Encounters/encounters)
+# Ensures consistent, reproducible workload across performance test runs
+
+scenario: dhp_typical
+endpoint: /Encounters/encounters
+
+query_params:
+  MaxReturnedRecords: 50
+
+expected_response:
+  status_code: 200
+  row_count: 50
+  approx_payload_bytes: 126263

@@ -1,0 +1,10 @@
+name: slow_api
+
+request:
+  method: GET
+  path: /api/slow
+
+thresholds:
+  p95_ms: 1500
+  p99_ms: 2000
+  error_rate_percent: 0.1

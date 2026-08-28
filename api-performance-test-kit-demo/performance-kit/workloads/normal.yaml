@@ -1,0 +1,5 @@
+name: normal
+
+users: 25
+spawn_rate: 5
+duration: 60s

@@ -216,3 +216,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+.csv
+.json
+api-performance-test-kit-demo/performance-kit/results/*
+api-performance-test-kit-demo/demo-api/obj/Debug/*
+api-performance-test-kit-demo/performance-kit/*.csv

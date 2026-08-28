@@ -1,0 +1,6 @@
+name: latency_baseline
+
+# 1-VU sequential latency benchmark (measures raw endpoint turnaround latency with no think time)
+users: 1
+spawn_rate: 1
+duration: 30s

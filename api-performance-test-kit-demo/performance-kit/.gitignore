@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+token.txt
+*.token
+*.env
+results/
+locustfile.py

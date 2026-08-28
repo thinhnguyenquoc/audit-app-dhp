@@ -1,0 +1,10 @@
+name: fast_api
+
+request:
+  method: GET
+  path: /api/fast
+
+thresholds:
+  p95_ms: 100
+  p99_ms: 200
+  error_rate_percent: 0.1

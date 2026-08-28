@@ -1,0 +1,10 @@
+name: health_api
+
+request:
+  method: GET
+  path: /api/health
+
+thresholds:
+  p95_ms: 50
+  p99_ms: 100
+  error_rate_percent: 0.0

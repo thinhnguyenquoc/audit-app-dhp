@@ -1,0 +1,10 @@
+name: dhp_light
+
+request:
+  method: GET
+  path: /References/ref-cvx
+
+thresholds:
+  p95_ms: 500
+  p99_ms: 1000
+  error_rate_percent: 0.1

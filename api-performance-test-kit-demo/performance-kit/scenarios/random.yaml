@@ -1,0 +1,10 @@
+name: random_api
+
+request:
+  method: GET
+  path: /api/random
+
+thresholds:
+  p95_ms: 1600
+  p99_ms: 1800
+  error_rate_percent: 0.5

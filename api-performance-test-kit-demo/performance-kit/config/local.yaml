@@ -1,0 +1,4 @@
+environment: local
+base_url: "http://localhost:5000"
+default_headers:
+  Accept: "application/json"

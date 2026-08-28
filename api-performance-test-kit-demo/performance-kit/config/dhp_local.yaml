@@ -1,0 +1,10 @@
+environment: dhp_local
+
+base_url: "https://localhost:7220"
+
+default_headers:
+  Accept: "application/json"
+
+auth:
+  type: bearer
+  token_env: "DHP_PERF_TOKEN"
