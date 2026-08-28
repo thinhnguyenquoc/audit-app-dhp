@@ -122,7 +122,7 @@ services:
   # to reach the in-network sql/redis/azurite services.
   dhp_api:
     build:
-      context: ../DHP_API
+      context: ../Source_Code/DHP_API
       dockerfile_inline: |
         FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
         WORKDIR /src
@@ -191,7 +191,7 @@ services:
   # port 3000 (per .env WEB_BASE_URL) → container 443.
   dhp_web:
     build:
-      context: ../DHP_WEB
+      context: ../Source_Code/DHP_WEB
       dockerfile_inline: |
         FROM node:21 AS build
         WORKDIR /app
